@@ -18,6 +18,9 @@ struct Options;
 class RandomAccessFile;
 struct ReadOptions;
 class TableCache;
+struct SegmentCache;
+struct SegmentIndexEntry;
+class SegmentIterator;
 
 // A Table is a sorted map from strings to strings.  Tables are
 // immutable and persistent.  A Table may be safely accessed from
@@ -39,6 +42,7 @@ class LEVELDB_EXPORT Table {
   static Status Open(const Options& options,
                      RandomAccessFile* file,
                      uint64_t file_size,
+                     uint64_t file_number,
                      Table** table);
 
   Table(const Table&) = delete;
@@ -70,14 +74,13 @@ class LEVELDB_EXPORT Table {
   // to Seek(key).  May not make such a call if filter policy says
   // that key is not present.
   friend class TableCache;
+  friend class SegmentIterator;  // Needs access to rep_ and BlockReader
   Status InternalGet(
       const ReadOptions&, const Slice& key,
       void* arg,
       void (*handle_result)(void* arg, const Slice& k, const Slice& v));
 
-
-  void ReadMeta(const Footer& footer);
-  void ReadFilter(const Slice& filter_handle_value);
+  SegmentCache* GetSegmentCache(const SegmentIndexEntry* segment_entry);
 };
 
 }  // namespace leveldb

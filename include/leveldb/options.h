@@ -110,6 +110,20 @@ struct LEVELDB_EXPORT Options {
   // initially populating a large database.
   size_t max_file_size = 2 * 1024 * 1024;
 
+  // Approximate size of each segment within a table file. SSTables are divided
+  // into segments for more granular data movement between levels based on
+  // access patterns and heat statistics.
+  // Default: 4MB (balanced between I/O efficiency and movement granularity)
+  // This parameter affects when new segments are created during table building.
+  size_t segment_size = 4 * 1024 * 1024;
+
+  // Enable heat statistics tracking for segments. When enabled, the database
+  // will track read patterns to identify hot (frequently accessed) and cold
+  // (infrequently accessed) segments. This information can be used for
+  // intelligent segment placement and compaction decisions.
+  // Default: false (experimental feature)
+  bool enable_heat_statistics = false;
+
   // Compress blocks using the specified compression algorithm.  This
   // parameter can be changed dynamically.
   //

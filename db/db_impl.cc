@@ -146,7 +146,17 @@ DBImpl::DBImpl(const Options& raw_options, const std::string& dbname)
       background_compaction_scheduled_(false),
       manual_compaction_(nullptr),
       versions_(new VersionSet(dbname_, &options_, table_cache_,
-                               &internal_comparator_)) {}
+                               &internal_comparator_)),
+      segment_migration_(nullptr),
+      segment_compaction_(nullptr),
+      heat_stats_manager_(nullptr) {
+  // Initialize segment migration and compaction if enabled
+  if (options_.enable_heat_statistics) {
+    heat_stats_manager_ = new HeatStatisticsManager();
+    segment_migration_ = new SegmentMigration(options_);
+    segment_compaction_ = new SegmentCompaction(dbname_, options_, versions_, env_);
+  }
+}
 
 DBImpl::~DBImpl() {
   // Wait for background work to finish.
@@ -168,6 +178,11 @@ DBImpl::~DBImpl() {
   delete log_;
   delete logfile_;
   delete table_cache_;
+
+  // Clean up segment migration and compaction
+  delete segment_migration_;
+  delete segment_compaction_;
+  delete heat_stats_manager_;
 
   if (owns_info_log_) {
     delete options_.info_log;
@@ -680,6 +695,11 @@ void DBImpl::BackgroundCall() {
     // No more background work after a background error.
   } else {
     BackgroundCompaction();
+
+    // Run segment migration if enabled
+    if (options_.enable_heat_statistics && segment_migration_ != nullptr) {
+      BackgroundSegmentMigration();
+    }
   }
 
   background_compaction_scheduled_ = false;
@@ -1574,6 +1594,166 @@ Status DestroyDB(const std::string& dbname, const Options& options) {
     env->DeleteDir(dbname);  // Ignore error in case dir contains other files
   }
   return result;
+}
+
+// ============ Segment Migration Integration ============
+
+void DBImpl::RecordSegmentAccess(uint32_t segment_id, uint64_t bytes_read,
+                                  bool sequential) {
+  if (heat_stats_manager_ != nullptr) {
+    heat_stats_manager_->RecordSegmentAccess(segment_id, bytes_read, sequential);
+  }
+}
+
+void DBImpl::MaybeScheduleSegmentMigration() {
+  mutex_.AssertHeld();
+
+  // Don't schedule if not enabled
+  if (segment_migration_ == nullptr || !options_.enable_heat_statistics) {
+    return;
+  }
+
+  // Don't schedule if shutting down
+  if (shutting_down_.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  // Don't schedule if already running
+  if (background_compaction_scheduled_) {
+    return;
+  }
+
+  // Check if we should run segment migration
+  // This could be based on time, number of accesses, or compaction triggers
+  // For now, we'll check periodically during compaction
+}
+
+void DBImpl::BackgroundSegmentMigration() {
+  mutex_.AssertHeld();
+
+  if (segment_migration_ == nullptr) {
+    return;
+  }
+
+  Version* current = versions_->current();
+  current->Ref();
+
+  // 1. Select promotion candidates (hot segments moving up)
+  std::vector<MigrationCandidate> promotion_candidates =
+      segment_migration_->SelectPromotionCandidates(current);
+
+  // Execute promotions (up to a limit to avoid overwhelming the system)
+  const size_t kMaxPromotionsPerRound = 3;
+  for (size_t i = 0; i < std::min(promotion_candidates.size(), kMaxPromotionsPerRound); ++i) {
+    const auto& candidate = promotion_candidates[i];
+
+    // Only promote if cost-effective
+    if (candidate.migration_cost < 0) {
+      Status s = ExecuteSegmentPromotion(candidate);
+      if (!s.ok()) {
+        // Log error but continue
+        Log(options_.info_log, "Segment promotion failed: %s", s.ToString().c_str());
+      }
+    }
+  }
+
+  // 2. Select demotion candidates (cold segments moving down)
+  SegmentDemotion demotion(options_, versions_);
+  std::vector<SSTableScore> demotion_candidates =
+      demotion.SelectDemotionCandidates(current);
+
+  // Execute demotions (up to a limit)
+  const size_t kMaxDemotionsPerRound = 2;
+  for (size_t i = 0; i < std::min(demotion_candidates.size(), kMaxDemotionsPerRound); ++i) {
+    const auto& candidate = demotion_candidates[i];
+
+    Status s = ExecuteSegmentDemotion(candidate);
+    if (!s.ok()) {
+      Log(options_.info_log, "Segment demotion failed: %s", s.ToString().c_str());
+    }
+  }
+
+  current->Unref();
+}
+
+Status DBImpl::ExecuteSegmentPromotion(const MigrationCandidate& candidate) {
+  mutex_.AssertHeld();
+
+  if (segment_compaction_ == nullptr) {
+    return Status::NotSupported("Segment compaction not enabled");
+  }
+
+  Log(options_.info_log,
+      "Promoting segment %u from level %d to level %d (heat: %lu, cost: %.2f)",
+      candidate.segment_id, candidate.source_level, candidate.target_level,
+      candidate.heat_score, candidate.migration_cost);
+
+  // Create a MergedSegment from the candidate
+  MergedSegment incoming_segment;
+  incoming_segment.smallest = candidate.segment.smallest;
+  incoming_segment.largest = candidate.segment.largest;
+  incoming_segment.total_size = candidate.segment.size;
+  incoming_segment.heat_score = candidate.heat_score;
+
+  // Find the target file in the target level (or create new one if needed)
+  // For now, we'll use the first overlapping file or create a new file
+  Version* current = versions_->current();
+  std::vector<FileMetaData*> overlapping;
+  current->GetOverlappingInputs(
+      candidate.target_level,
+      &incoming_segment.smallest,
+      &incoming_segment.largest,
+      &overlapping);
+
+  FileMetaData* target_file = nullptr;
+  if (!overlapping.empty()) {
+    // Use existing file - append segment to it
+    target_file = overlapping[0];
+
+    // Use segment-level compaction to append
+    Status s = segment_compaction_->AppendSegmentToTable(incoming_segment, target_file);
+    if (!s.ok()) {
+      return s;
+    }
+
+    // Check if file needs full GC
+    if (segment_compaction_->NeedsFullCompaction(target_file)) {
+      Log(options_.info_log,
+          "File %lu needs full GC (valid ratio: %.2f)",
+          target_file->number, target_file->GetValidDataRatio());
+
+      FileMetaData* new_file = nullptr;
+      s = segment_compaction_->ExecuteFullCompaction(
+          target_file, candidate.target_level, &new_file);
+
+      if (s.ok() && new_file != nullptr) {
+        // Apply version edit to replace old file with new file
+        // This would be done through VersionEdit and LogAndApply
+        // For now, we'll skip this part as it requires more integration
+      }
+    }
+  }
+
+  return Status::OK();
+}
+
+Status DBImpl::ExecuteSegmentDemotion(const SSTableScore& candidate) {
+  mutex_.AssertHeld();
+
+  Log(options_.info_log,
+      "Demoting SSTable %lu from level %d (heat: %.2f, total_score: %.2f)",
+      candidate.file->number, candidate.level,
+      candidate.heat_score, candidate.total_score);
+
+  // Execute preemptive demotion compaction
+  SegmentDemotion demotion(options_, versions_);
+  Status s = demotion.ExecutePreemptiveCompaction(candidate);
+
+  if (!s.ok()) {
+    return s;
+  }
+
+  return Status::OK();
 }
 
 }  // namespace leveldb

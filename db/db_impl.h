@@ -13,10 +13,12 @@
 #include "db/dbformat.h"
 #include "db/log_writer.h"
 #include "db/snapshot.h"
+#include "db/segment_migration.h"
 #include "leveldb/db.h"
 #include "leveldb/env.h"
 #include "port/port.h"
 #include "port/thread_annotations.h"
+#include "table/heat_statistics.h"
 
 namespace leveldb {
 
@@ -25,6 +27,8 @@ class TableCache;
 class Version;
 class VersionEdit;
 class VersionSet;
+class SegmentMigration;
+class SegmentCompaction;
 
 class DBImpl : public DB {
  public:
@@ -117,6 +121,15 @@ class DBImpl : public DB {
   Status DoCompactionWork(CompactionState* compact)
       EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
+  // Segment migration and compaction methods
+  void MaybeScheduleSegmentMigration() EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void BackgroundSegmentMigration() EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Status ExecuteSegmentPromotion(const MigrationCandidate& candidate)
+      EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Status ExecuteSegmentDemotion(const SSTableScore& candidate)
+      EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void RecordSegmentAccess(uint32_t segment_id, uint64_t bytes_read, bool sequential);
+
   Status OpenCompactionOutputFile(CompactionState* compact);
   Status FinishCompactionOutputFile(CompactionState* compact, Iterator* input);
   Status InstallCompactionResults(CompactionState* compact)
@@ -173,6 +186,11 @@ class DBImpl : public DB {
   ManualCompaction* manual_compaction_ GUARDED_BY(mutex_);
 
   VersionSet* const versions_;
+
+  // Segment migration and compaction components
+  SegmentMigration* segment_migration_;
+  SegmentCompaction* segment_compaction_;
+  HeatStatisticsManager* heat_stats_manager_;
 
   // Have we encountered a background error in paranoid mode?
   Status bg_error_ GUARDED_BY(mutex_);

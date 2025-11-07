@@ -115,6 +115,8 @@ class Version {
  private:
   friend class Compaction;
   friend class VersionSet;
+  friend class SegmentMigration;
+  friend class SegmentDemotion;
 
   class LevelFileNumIterator;
   Iterator* NewConcatenatingIterator(const ReadOptions&, int level) const;

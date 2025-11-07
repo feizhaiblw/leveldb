@@ -118,6 +118,8 @@ target_sources(leveldb
     "${PROJECT_SOURCE_DIR}/db/memtable.cc"
     "${PROJECT_SOURCE_DIR}/db/memtable.h"
     "${PROJECT_SOURCE_DIR}/db/repair.cc"
+    "${PROJECT_SOURCE_DIR}/db/segment_migration.cc"
+    "${PROJECT_SOURCE_DIR}/db/segment_migration.h"
     "${PROJECT_SOURCE_DIR}/db/skiplist.h"
     "${PROJECT_SOURCE_DIR}/db/snapshot.h"
     "${PROJECT_SOURCE_DIR}/db/table_cache.cc"
@@ -139,6 +141,12 @@ target_sources(leveldb
     "${PROJECT_SOURCE_DIR}/table/filter_block.h"
     "${PROJECT_SOURCE_DIR}/table/format.cc"
     "${PROJECT_SOURCE_DIR}/table/format.h"
+    "${PROJECT_SOURCE_DIR}/table/heat_statistics.cc"
+    "${PROJECT_SOURCE_DIR}/table/heat_statistics.h"
+    "${PROJECT_SOURCE_DIR}/table/segment_footer.cc"
+    "${PROJECT_SOURCE_DIR}/table/segment_footer.h"
+    "${PROJECT_SOURCE_DIR}/table/segment_index.cc"
+    "${PROJECT_SOURCE_DIR}/table/segment_index.h"
     "${PROJECT_SOURCE_DIR}/table/iterator_wrapper.h"
     "${PROJECT_SOURCE_DIR}/table/iterator.cc"
     "${PROJECT_SOURCE_DIR}/table/merger.cc"
@@ -318,7 +326,18 @@ if(LEVELDB_BUILD_TESTS)
     leveldb_test("${PROJECT_SOURCE_DIR}/helpers/memenv/memenv_test.cc")
 
     leveldb_test("${PROJECT_SOURCE_DIR}/table/filter_block_test.cc")
+    leveldb_test("${PROJECT_SOURCE_DIR}/table/segment_footer_test.cc")
+    leveldb_test("${PROJECT_SOURCE_DIR}/table/segment_index_test.cc")
     leveldb_test("${PROJECT_SOURCE_DIR}/table/table_test.cc")
+
+    # Segment migration integration test
+    leveldb_test("${PROJECT_SOURCE_DIR}/segmented_integration_test.cc")
+
+    # System integration test (full SBM-LSM system)
+    leveldb_test("${PROJECT_SOURCE_DIR}/system_integration_test.cc")
+
+    # Simple diagnostic test
+    leveldb_test("${PROJECT_SOURCE_DIR}/simple_test.cc")
 
     leveldb_test("${PROJECT_SOURCE_DIR}/util/arena_test.cc")
     leveldb_test("${PROJECT_SOURCE_DIR}/util/bloom_test.cc")

@@ -83,6 +83,10 @@ class LEVELDB_EXPORT TableBuilder {
   void WriteBlock(BlockBuilder* block, BlockHandle* handle);
   void WriteRawBlock(const Slice& data, CompressionType, BlockHandle* handle);
 
+  // Segment management methods
+  void FinishCurrentSegment();
+  void StartNewSegment();
+
   struct Rep;
   Rep* rep_;
 };

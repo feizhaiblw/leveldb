@@ -32,7 +32,7 @@ Status BlockHandle::DecodeFrom(Slice* input) {
 void Footer::EncodeTo(std::string* dst) const {
   const size_t original_size = dst->size();
   metaindex_handle_.EncodeTo(dst);
-  index_handle_.EncodeTo(dst);
+  segment_index_handle_.EncodeTo(dst);
   dst->resize(2 * BlockHandle::kMaxEncodedLength);  // Padding
   PutFixed32(dst, static_cast<uint32_t>(kTableMagicNumber & 0xffffffffu));
   PutFixed32(dst, static_cast<uint32_t>(kTableMagicNumber >> 32));
@@ -52,7 +52,7 @@ Status Footer::DecodeFrom(Slice* input) {
 
   Status result = metaindex_handle_.DecodeFrom(input);
   if (result.ok()) {
-    result = index_handle_.DecodeFrom(input);
+    result = segment_index_handle_.DecodeFrom(input);
   }
   if (result.ok()) {
     // We skip over any leftover data (just padding for now) in "input"

@@ -20,7 +20,8 @@ enum Tag {
   kDeletedFile          = 6,
   kNewFile              = 7,
   // 8 was used for large value refs
-  kPrevLogNumber        = 9
+  kPrevLogNumber        = 9,
+  kSegmentInfo          = 10  // Segment metadata for files
 };
 
 void VersionEdit::Clear() {
@@ -82,6 +83,25 @@ void VersionEdit::EncodeTo(std::string* dst) const {
     PutVarint64(dst, f.file_size);
     PutLengthPrefixedSlice(dst, f.smallest.Encode());
     PutLengthPrefixedSlice(dst, f.largest.Encode());
+
+    // Encode segment metadata if present
+    if (!f.segments.empty()) {
+      PutVarint32(dst, kSegmentInfo);
+      PutVarint64(dst, f.number);  // file number for reference
+      PutVarint64(dst, f.segments.size());  // number of segments
+      for (const auto& seg : f.segments) {
+        PutVarint32(dst, seg.segment_id);
+        PutVarint64(dst, seg.offset);
+        PutVarint64(dst, seg.size);
+        PutLengthPrefixedSlice(dst, seg.smallest.Encode());
+        PutLengthPrefixedSlice(dst, seg.largest.Encode());
+        PutVarint64(dst, seg.num_entries);
+        PutVarint32(dst, seg.heat_level);
+        PutVarint64(dst, seg.heat_score);
+        PutVarint64(dst, seg.last_access_time);
+        PutVarint32(dst, seg.valid ? 1 : 0);  // Serialize valid flag
+      }
+    }
   }
 }
 
@@ -180,17 +200,70 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
         }
         break;
 
-      case kNewFile:
+  case kNewFile:
         if (GetLevel(&input, &level) &&
             GetVarint64(&input, &f.number) &&
             GetVarint64(&input, &f.file_size) &&
             GetInternalKey(&input, &f.smallest) &&
             GetInternalKey(&input, &f.largest)) {
+          f.segments.clear();  // Clear any previous segment data
           new_files_.push_back(std::make_pair(level, f));
         } else {
           msg = "new-file entry";
         }
         break;
+
+      case kSegmentInfo: {
+        // Decode segment metadata for a file
+        uint64_t file_number;
+        uint64_t num_segments;
+        if (GetVarint64(&input, &file_number) &&
+            GetVarint64(&input, &num_segments)) {
+          // Find the file in new_files_ and add segment info
+          bool found = false;
+          for (auto& file_pair : new_files_) {
+            if (file_pair.second.number == file_number) {
+              file_pair.second.segments.clear();
+              file_pair.second.segments.reserve(num_segments);
+
+              for (uint64_t i = 0; i < num_segments; ++i) {
+                SegmentMetaData seg;
+                uint32_t tmp_segment_id;
+                uint32_t tmp_valid;
+                if (GetVarint32(&input, &tmp_segment_id) &&
+                    GetVarint64(&input, &seg.offset) &&
+                    GetVarint64(&input, &seg.size) &&
+                    GetInternalKey(&input, &seg.smallest) &&
+                    GetInternalKey(&input, &seg.largest) &&
+                    GetVarint64(&input, &seg.num_entries) &&
+                    GetVarint32(&input, &seg.heat_level) &&
+                    GetVarint64(&input, &seg.heat_score) &&
+                    GetVarint64(&input, &seg.last_access_time)) {
+                  seg.segment_id = tmp_segment_id;
+                  // Try to read valid flag, default to true if not present (backward compatibility)
+                  if (GetVarint32(&input, &tmp_valid)) {
+                    seg.valid = (tmp_valid != 0);
+                  } else {
+                    seg.valid = true;  // Default for older format
+                  }
+                  file_pair.second.segments.push_back(seg);
+                } else {
+                  msg = "segment metadata";
+                  break;
+                }
+              }
+              found = true;
+              break;
+            }
+          }
+          if (!found) {
+            msg = "segment info for unknown file";
+          }
+        } else {
+          msg = "segment info header";
+        }
+        break;
+      }
 
       default:
         msg = "unknown tag";

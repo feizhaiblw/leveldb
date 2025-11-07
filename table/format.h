@@ -52,12 +52,12 @@ class Footer {
   const BlockHandle& metaindex_handle() const { return metaindex_handle_; }
   void set_metaindex_handle(const BlockHandle& h) { metaindex_handle_ = h; }
 
-  // The block handle for the index block of the table
-  const BlockHandle& index_handle() const {
-    return index_handle_;
+  // The block handle for the segment index block of the table
+  const BlockHandle& segment_index_handle() const {
+    return segment_index_handle_;
   }
-  void set_index_handle(const BlockHandle& h) {
-    index_handle_ = h;
+  void set_segment_index_handle(const BlockHandle& h) {
+    segment_index_handle_ = h;
   }
 
   void EncodeTo(std::string* dst) const;
@@ -72,7 +72,7 @@ class Footer {
 
  private:
   BlockHandle metaindex_handle_;
-  BlockHandle index_handle_;
+  BlockHandle segment_index_handle_;
 };
 
 // kTableMagicNumber was picked by running
