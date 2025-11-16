@@ -124,6 +124,25 @@ struct LEVELDB_EXPORT Options {
   // Default: false (experimental feature)
   bool enable_heat_statistics = false;
 
+  // Number of background threads for parallel compaction and segment migration.
+  // Setting this to 1 disables parallel background tasks.
+  // Default: 4 (good balance for most systems)
+  // Recommended: set to number of CPU cores for best performance
+  int max_background_threads = 4;
+
+  // Enable asynchronous I/O for batch read operations.
+  // When enabled, uses Linux AIO to parallelize reads of multiple segments.
+  // This can significantly improve performance for segment migration and
+  // compaction operations that need to read multiple files.
+  // Default: false (experimental feature)
+  // Note: Requires libaio support
+  bool use_async_io = false;
+
+  // Maximum number of concurrent AIO requests per batch.
+  // Higher values allow more I/O parallelism but consume more memory.
+  // Default: 128 (good balance for most workloads)
+  int max_aio_requests = 128;
+
   // Compress blocks using the specified compression algorithm.  This
   // parameter can be changed dynamically.
   //

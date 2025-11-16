@@ -14,6 +14,7 @@
 #include "db/log_writer.h"
 #include "db/snapshot.h"
 #include "db/segment_migration.h"
+#include "db/thread_pool.h"
 #include "leveldb/db.h"
 #include "leveldb/env.h"
 #include "port/port.h"
@@ -115,6 +116,8 @@ class DBImpl : public DB {
   void MaybeScheduleCompaction() EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   static void BGWork(void* db);
   void BackgroundCall();
+  void BackgroundCallCompaction();
+  void BackgroundCallSegmentMigration();
   void BackgroundCompaction() EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void CleanupCompaction(CompactionState* compact)
       EXCLUSIVE_LOCKS_REQUIRED(mutex_);
@@ -174,6 +177,12 @@ class DBImpl : public DB {
 
   // Has a background compaction been scheduled or is running?
   bool background_compaction_scheduled_ GUARDED_BY(mutex_);
+
+  // Thread pool for parallel background tasks
+  ThreadPool* thread_pool_;
+
+  // Number of background tasks currently running
+  int background_tasks_running_ GUARDED_BY(mutex_);
 
   // Information for a manual compaction
   struct ManualCompaction {

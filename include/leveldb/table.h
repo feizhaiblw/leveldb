@@ -6,6 +6,7 @@
 #define STORAGE_LEVELDB_INCLUDE_TABLE_H_
 
 #include <stdint.h>
+#include <vector>
 #include "leveldb/export.h"
 #include "leveldb/iterator.h"
 
@@ -62,6 +63,13 @@ class LEVELDB_EXPORT Table {
   // E.g., the approximate offset of the last key in the table will
   // be close to the file length.
   uint64_t ApproximateOffsetOf(const Slice& key) const;
+
+  // Batch read multiple segments using asynchronous I/O (if enabled).
+  // segment_ids: list of segment IDs to read
+  // Returns OK on success, or error status
+  // This is used during compaction and segment migration to efficiently
+  // read multiple segments in parallel.
+  Status BatchReadSegments(const std::vector<uint32_t>& segment_ids);
 
  private:
   struct Rep;

@@ -144,12 +144,19 @@ DBImpl::DBImpl(const Options& raw_options, const std::string& dbname)
       seed_(0),
       tmp_batch_(new WriteBatch),
       background_compaction_scheduled_(false),
+      thread_pool_(nullptr),
+      background_tasks_running_(0),
       manual_compaction_(nullptr),
       versions_(new VersionSet(dbname_, &options_, table_cache_,
                                &internal_comparator_)),
       segment_migration_(nullptr),
       segment_compaction_(nullptr),
       heat_stats_manager_(nullptr) {
+  // Initialize thread pool for parallel background tasks
+  int num_threads = (options_.max_background_threads > 0)
+                    ? options_.max_background_threads : 4;
+  thread_pool_ = new ThreadPool(num_threads);
+
   // Initialize segment migration and compaction if enabled
   if (options_.enable_heat_statistics) {
     heat_stats_manager_ = new HeatStatisticsManager();
@@ -162,10 +169,13 @@ DBImpl::~DBImpl() {
   // Wait for background work to finish.
   mutex_.Lock();
   shutting_down_.store(true, std::memory_order_release);
-  while (background_compaction_scheduled_) {
+  while (background_compaction_scheduled_ || background_tasks_running_ > 0) {
     background_work_finished_signal_.Wait();
   }
   mutex_.Unlock();
+
+  // Clean up thread pool (destructor waits for all tasks to complete)
+  delete thread_pool_;
 
   if (db_lock_ != nullptr) {
     env_->UnlockFile(db_lock_);
@@ -678,8 +688,38 @@ void DBImpl::MaybeScheduleCompaction() {
     // No work to be done
   } else {
     background_compaction_scheduled_ = true;
-    env_->Schedule(&DBImpl::BGWork, this);
+    background_tasks_running_++;
+
+    // Submit compaction task to thread pool
+    thread_pool_->enqueue([this]() {
+      this->BackgroundCallCompaction();
+    });
   }
+}
+
+void DBImpl::MaybeScheduleSegmentMigration() {
+  mutex_.AssertHeld();
+  if (shutting_down_.load(std::memory_order_acquire)) {
+    // DB is being deleted; no more background work
+    return;
+  }
+  if (!bg_error_.ok()) {
+    // Already got an error; no more changes
+    return;
+  }
+  if (!options_.enable_heat_statistics || segment_migration_ == nullptr) {
+    // Segment migration not enabled
+    return;
+  }
+
+  // Check if there are hot segments to migrate
+  // Note: This is a simplified check; actual implementation may need more logic
+  background_tasks_running_++;
+
+  // Submit segment migration task to thread pool
+  thread_pool_->enqueue([this]() {
+    this->BackgroundCallSegmentMigration();
+  });
 }
 
 void DBImpl::BGWork(void* db) {
@@ -687,6 +727,11 @@ void DBImpl::BGWork(void* db) {
 }
 
 void DBImpl::BackgroundCall() {
+  // Legacy method for compatibility - now just calls the new methods
+  BackgroundCallCompaction();
+}
+
+void DBImpl::BackgroundCallCompaction() {
   MutexLock l(&mutex_);
   assert(background_compaction_scheduled_);
   if (shutting_down_.load(std::memory_order_acquire)) {
@@ -695,18 +740,34 @@ void DBImpl::BackgroundCall() {
     // No more background work after a background error.
   } else {
     BackgroundCompaction();
-
-    // Run segment migration if enabled
-    if (options_.enable_heat_statistics && segment_migration_ != nullptr) {
-      BackgroundSegmentMigration();
-    }
   }
 
   background_compaction_scheduled_ = false;
+  background_tasks_running_--;
 
   // Previous compaction may have produced too many files in a level,
   // so reschedule another compaction if needed.
   MaybeScheduleCompaction();
+
+  // Also schedule segment migration if enabled
+  if (options_.enable_heat_statistics && segment_migration_ != nullptr) {
+    MaybeScheduleSegmentMigration();
+  }
+
+  background_work_finished_signal_.SignalAll();
+}
+
+void DBImpl::BackgroundCallSegmentMigration() {
+  MutexLock l(&mutex_);
+  if (shutting_down_.load(std::memory_order_acquire)) {
+    // No more background work when shutting down.
+  } else if (!bg_error_.ok()) {
+    // No more background work after a background error.
+  } else {
+    BackgroundSegmentMigration();
+  }
+
+  background_tasks_running_--;
   background_work_finished_signal_.SignalAll();
 }
 
@@ -1603,29 +1664,6 @@ void DBImpl::RecordSegmentAccess(uint32_t segment_id, uint64_t bytes_read,
   if (heat_stats_manager_ != nullptr) {
     heat_stats_manager_->RecordSegmentAccess(segment_id, bytes_read, sequential);
   }
-}
-
-void DBImpl::MaybeScheduleSegmentMigration() {
-  mutex_.AssertHeld();
-
-  // Don't schedule if not enabled
-  if (segment_migration_ == nullptr || !options_.enable_heat_statistics) {
-    return;
-  }
-
-  // Don't schedule if shutting down
-  if (shutting_down_.load(std::memory_order_acquire)) {
-    return;
-  }
-
-  // Don't schedule if already running
-  if (background_compaction_scheduled_) {
-    return;
-  }
-
-  // Check if we should run segment migration
-  // This could be based on time, number of accesses, or compaction triggers
-  // For now, we'll check periodically during compaction
 }
 
 void DBImpl::BackgroundSegmentMigration() {
